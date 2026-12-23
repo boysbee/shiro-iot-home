@@ -1,0 +1,100 @@
+version: '3.8'
+
+services:
+  # MQTT Broker
+  mosquitto:
+    image: eclipse-mosquitto:2.0
+    container_name: shiro-mqtt-broker
+    ports:
+      - "1883:1883"
+      - "9001:9001"
+    volumes:
+      - ./deployment/mosquitto/config/mosquitto.conf:/mosquitto/config/mosquitto.conf
+      - mosquitto-data:/mosquitto/data
+      - mosquitto-logs:/mosquitto/log
+    environment:
+      - TZ=UTC
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "mosquitto_sub", "-h", "localhost", "-t", "$SYS/broker/clients/connected", "-C", "1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  # Backend API Server
+  backend:
+    build:
+      context: ./apps/backend
+      dockerfile: Dockerfile
+    container_name: shiro-backend-api
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./apps/backend/src:/app/src
+      - ./deployment/sqlite/data:/app/data
+    environment:
+      - NODE_ENV=development
+      - PORT=3000
+      - MQTT_HOST=mosquitto
+      - MQTT_PORT=1883
+      - DATABASE_PATH=/app/data/garden.db
+      - LOG_LEVEL=debug
+      - TZ=UTC
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  # Frontend (Development with hot reload)
+  frontend:
+    build:
+      context: ./apps/frontend
+      dockerfile: Dockerfile.dev
+    container_name: shiro-frontend
+    ports:
+      - "3001:3001"
+    volumes:
+      - ./apps/frontend/src:/app/src
+      - ./apps/frontend/public:/app/public
+    environment:
+      - VITE_API_URL=http://localhost:3000/api/v1
+      - VITE_WS_URL=ws://localhost:3000/api/v1/live
+    restart: unless-stopped
+
+  # Rule Executor (Edge)
+  edge-executor:
+    build:
+      context: ./apps/edge-executor
+      dockerfile: Dockerfile
+    container_name: shiro-edge-executor
+    volumes:
+      - ./apps/edge-executor/src:/app/src
+    environment:
+      - NODE_ENV=development
+      - MQTT_HOST=mosquitto
+      - MQTT_PORT=1883
+      - BACKEND_API_URL=http://backend:3000/api/v1
+      - LOG_LEVEL=debug
+      - TZ=UTC
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  mosquitto-data:
+    driver: local
+  mosquitto-logs:
+    driver: local
+
+networks:
+  default:
+    name: shiro-network
+    driver: bridge
